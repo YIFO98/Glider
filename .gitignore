@@ -1,0 +1,8 @@
+.DS_Store
+*.app/
+*.zip
+*.sha256
+*.dmg
+.build/
+build/
+dist/
