@@ -168,4 +168,20 @@ for i in 1...3 {
 var stale = sample()
 expect(stale.next(p(250, 20), now: 95, held: true, current: { frame }) == nil && stale.finished, "watchdog")
 
+// Access prompt detection & Settings fallback policy.
+let dialogFrame = CGRect(x: 400, y: 200, width: 420, height: 190)
+expect(AccessPromptPolicy.isPromptWindow(bundleID: "com.apple.accessibility.universalAccessAuthWarn", alpha: 1.0, bounds: dialogFrame), "detect universalAccessAuthWarn prompt")
+expect(AccessPromptPolicy.isPromptWindow(bundleID: "com.apple.UserNotificationCenter", alpha: 1.0, bounds: dialogFrame), "detect UserNotificationCenter prompt")
+expect(!AccessPromptPolicy.isPromptWindow(bundleID: "com.apple.notificationcenterui", alpha: 1.0, bounds: dialogFrame), "ignore unrelated Notification Center banners")
+expect(!AccessPromptPolicy.isPromptWindow(bundleID: "com.apple.accessibility.universalAccessAuthWarn", alpha: 0.0, bounds: dialogFrame), "ignore invisible prompt window")
+expect(!AccessPromptPolicy.isPromptWindow(bundleID: "com.apple.accessibility.universalAccessAuthWarn", alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 20, height: 20)), "ignore tiny helper window")
+expect(!AccessPromptPolicy.isPromptWindow(bundleID: nil, alpha: 1.0, bounds: dialogFrame), "ignore nil bundle id")
+expect(AccessPromptPolicy.shouldOpenPrivacySettings(remainingMissingCount: 1, promptVisible: false), "open settings when macOS suppresses prompt")
+expect(!AccessPromptPolicy.shouldOpenPrivacySettings(remainingMissingCount: 1, promptVisible: true), "do not cover visible native system prompt")
+expect(!AccessPromptPolicy.shouldOpenPrivacySettings(remainingMissingCount: 0, promptVisible: false), "do not open settings when already authorized")
+expect(AccessPromptPolicy.usesSystemSettingsAddFlow(supportsPerTargetAccess: true, isTrustedAny: true, trustedForAllApplications: false), "macOS 27.3+ enrolled per-app mode uses one-step System Settings add flow")
+expect(!AccessPromptPolicy.usesSystemSettingsAddFlow(supportsPerTargetAccess: true, isTrustedAny: false, trustedForAllApplications: false), "macOS 27.3+ initial setup keeps in-app picker menu")
+expect(!AccessPromptPolicy.usesSystemSettingsAddFlow(supportsPerTargetAccess: true, isTrustedAny: true, trustedForAllApplications: true), "global trust mode keeps in-app picker menu")
+expect(!AccessPromptPolicy.usesSystemSettingsAddFlow(supportsPerTargetAccess: false, isTrustedAny: true, trustedForAllApplications: false), "older macOS keeps in-app picker menu")
+
 print("PASS \(passed) checks")

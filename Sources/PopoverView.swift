@@ -22,6 +22,7 @@ final class GliderStore: ObservableObject {
     @Published var availableRunningNormal: [AppCatalog.Entry] = []
     @Published var availableRunningWeb: [AppCatalog.Entry] = []
     @Published var missingAuthCount: Int = 0
+    @Published var usesSystemSettingsAddFlow: Bool = false
 
     var onToggleGlobalPause: ((Bool) -> Void)?
     var onToggleAppEnabled: ((AppRowItem, Bool) -> Void)?
@@ -29,7 +30,9 @@ final class GliderStore: ObservableObject {
     var onAddRunningApp: ((AppCatalog.Entry) -> Void)?
     var onPickApplications: (() -> Void)?
     var onRequestMissingAccess: (() -> Void)?
+    var onRequestAppAccess: ((AppRowItem) -> Void)?
     var onOpenPrivacySettings: (() -> Void)?
+    var onShowSetupGuide: (() -> Void)?
     var onRevealInFinder: (() -> Void)?
     var onQuit: (() -> Void)?
 }
@@ -145,6 +148,7 @@ struct GliderPopoverView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
                     .controlSize(.mini)
+                    .help("请求系统单项授权；若系统未弹出授权框，将自动跳转至「隐私与安全」")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -200,7 +204,7 @@ struct GliderPopoverView: View {
                             .foregroundStyle(.secondary)
                         Text("尚未添加需要辅助拖动的应用")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("点左下角「+ 添加应用」选取应用，或在系统「隐私与安全」中为 Glider 勾选单项授权后自动同步。")
+                        Text("点左下角「+ 添加应用」选取首个应用；或在系统设置「隐私与安全 → 系统与 App 保护覆盖」找到 Glider.app 点右侧 ⓘ → 左下角 + 选应用 → 权限改为「始终」→ 点「完成」，2 秒内自动同步。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -243,7 +247,9 @@ struct GliderPopoverView: View {
                             }
                         } label: {
                             HStack {
-                                Text("未打开的已授权应用 (\(store.inactiveApps.count))")
+                                Text(store.inactiveApps.contains(where: { !$0.isAllowed })
+                                     ? "未打开的应用 (\(store.inactiveApps.count))"
+                                     : "未打开的已授权应用 (\(store.inactiveApps.count))")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -301,9 +307,19 @@ struct GliderPopoverView: View {
                 }
 
                 if !item.isAllowed {
-                    Text("待授权")
-                        .font(.system(size: 10))
+                    Button {
+                        store.onRequestAppAccess?(item)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("待授权 · 去授权")
+                                .font(.system(size: 10, weight: .medium))
+                            Image(systemName: "arrow.up.forward")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
                         .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .help("为 \(item.name) 请求单项授权或打开「隐私与安全」")
                 } else if !item.isEnabled {
                     Text("已暂停接管")
                         .font(.system(size: 10))
@@ -351,53 +367,79 @@ struct GliderPopoverView: View {
 
     private var footerSection: some View {
         HStack(spacing: 7) {
-            Menu {
-                if store.availableRunningNormal.isEmpty && store.availableRunningWeb.isEmpty {
-                    Text("没有尚未添加的运行中应用")
-                } else {
-                    Section("快捷添加运行中的应用") {
-                        ForEach(store.availableRunningNormal, id: \.bundleID) { entry in
-                            Button(entry.name) { store.onAddRunningApp?(entry) }
-                        }
+            if store.usesSystemSettingsAddFlow {
+                Button {
+                    store.onOpenPrivacySettings?()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("添加应用")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     }
-                    if !store.availableRunningWeb.isEmpty {
-                        Section("Chrome 网页应用") {
-                            ForEach(store.availableRunningWeb, id: \.bundleID) { entry in
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("打开「系统与 App 保护覆盖」：\n1. 找到 Glider.app 点右侧 ⓘ\n2. 左下角点 + 选取应用\n3. 将右侧下拉框设为「始终」（不能选「先请求许可」）并点「完成」\nGlider 会在 2 秒内自动同步")
+
+                Text("点 ⓘ → + → 选「始终」")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Menu {
+                    if store.availableRunningNormal.isEmpty && store.availableRunningWeb.isEmpty {
+                        Text("没有尚未添加的运行中应用")
+                    } else {
+                        Section("快捷添加运行中的应用") {
+                            ForEach(store.availableRunningNormal, id: \.bundleID) { entry in
                                 Button(entry.name) { store.onAddRunningApp?(entry) }
                             }
                         }
+                        if !store.availableRunningWeb.isEmpty {
+                            Section("Chrome 网页应用") {
+                                ForEach(store.availableRunningWeb, id: \.bundleID) { entry in
+                                    Button(entry.name) { store.onAddRunningApp?(entry) }
+                                }
+                            }
+                        }
                     }
+                    Divider()
+                    Button("从文件夹选取应用…") { store.onPickApplications?() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("添加应用")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
                 }
-                Divider()
-                Button("从文件夹选取应用…") { store.onPickApplications?() }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("添加应用")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-            }
-            .menuStyle(.borderlessButton)
-            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .fixedSize()
+                .menuStyle(.borderlessButton)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .fixedSize()
 
-            Button {
-                store.onOpenPrivacySettings?()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "hand.raised")
-                        .font(.system(size: 11))
-                    Text("隐私设置")
-                        .font(.system(size: 12, weight: .medium))
+                Button {
+                    store.onOpenPrivacySettings?()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.raised")
+                            .font(.system(size: 11))
+                        Text("隐私设置")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Spacer(minLength: 2)
 
@@ -406,6 +448,10 @@ struct GliderPopoverView: View {
                     Button("请求缺少的单项授权…") { store.onRequestMissingAccess?() }
                     Divider()
                 }
+                if store.usesSystemSettingsAddFlow {
+                    Button("在「隐私与安全」中管理应用…") { store.onOpenPrivacySettings?() }
+                }
+                Button("添加与授权步骤…") { store.onShowSetupGuide?() }
                 Button("在访达中显示 Glider") { store.onRevealInFinder?() }
                 Divider()
                 Button("退出 Glider") { store.onQuit?() }

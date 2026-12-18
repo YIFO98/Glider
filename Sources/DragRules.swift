@@ -263,6 +263,31 @@ enum DragRules {
     }
 }
 
+enum AccessPromptPolicy {
+    static let promptAgentBundleIDs: Set<String> = [
+        "com.apple.accessibility.universalAccessAuthWarn",
+        "com.apple.UserNotificationCenter"
+    ]
+
+    static func isPromptWindow(bundleID: String?, alpha: Double, bounds: CGRect) -> Bool {
+        guard let bundleID, promptAgentBundleIDs.contains(bundleID) else { return false }
+        return alpha > 0.01 && bounds.width >= 120 && bounds.height >= 60
+    }
+
+    static func shouldOpenPrivacySettings(remainingMissingCount: Int, promptVisible: Bool) -> Bool {
+        remainingMissingCount > 0 && !promptVisible
+    }
+
+    /// On macOS 27.3+ once enrolled in per-app accessibility mode, System Settings is the
+    /// single source of truth and automatically syncs back into Glider within 2 seconds.
+    /// Routing "+ 添加应用" directly to Privacy Settings eliminates picking each app twice.
+    static func usesSystemSettingsAddFlow(supportsPerTargetAccess: Bool,
+                                          isTrustedAny: Bool,
+                                          trustedForAllApplications: Bool) -> Bool {
+        supportsPerTargetAccess && isTrustedAny && !trustedForAllApplications
+    }
+}
+
 struct Gesture {
     let down: CGPoint
     let initial: CGRect

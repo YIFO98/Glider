@@ -3,6 +3,19 @@ import ApplicationServices
 import UniformTypeIdentifiers
 
 extension Target {
+    static var supportsPerTargetAccess: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+
+    static var usesSystemSettingsAddFlow: Bool {
+        AccessPromptPolicy.usesSystemSettingsAddFlow(
+            supportsPerTargetAccess: supportsPerTargetAccess,
+            isTrustedAny: AXIsProcessTrusted(),
+            trustedForAllApplications: trustedForAllApplications
+        )
+    }
+
     static var trustedForAllApplications: Bool {
         if #available(macOS 27.3, *) {
             let key = kAXTrustedCheckOptionTargetBundleIdentifier as String
@@ -21,12 +34,16 @@ extension Target {
 
     var allowed: Bool { Self.isBundleAllowed(rawValue) }
 
-    static func requestMissingAccess(for targets: [Target] = Target.allCases) {
-        let missing = targets.filter { !$0.allowed }.map(\.rawValue)
-        guard !missing.isEmpty else { return }
+    @discardableResult
+    static func requestMissingAccess(for targets: [Target] = Target.allCases,
+                                     probeRunningTargets: Bool = false) -> [Target] {
+        let missing = targets.filter { !$0.allowed }
+        guard !missing.isEmpty else { return [] }
+        let missingIDs = missing.map(\.rawValue)
         if #available(macOS 27.3, *) {
+            let value: Any = missingIDs.count == 1 ? missingIDs[0] : missingIDs
             let options: [String: Any] = [
-                kAXTrustedCheckOptionTargetBundleIdentifier as String: missing,
+                kAXTrustedCheckOptionTargetBundleIdentifier as String: value,
                 kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
             ]
             _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
@@ -34,6 +51,45 @@ extension Target {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
         }
+        if probeRunningTargets {
+            probePerTargetAccess(for: missingIDs)
+        }
+        return missing
+    }
+
+    /// Sends a lightweight read-only `kAXRoleAttribute` probe to any currently running
+    /// unauthorized target so macOS 27.3+ receives a real per-destination request
+    /// (`kind=perDestination`), triggering the native dialog if the target is set to "Ask"
+    /// and surfacing it under Recently Requested in System Settings.
+    private static func probePerTargetAccess(for bundleIDs: [String]) {
+        let pids: [pid_t] = bundleIDs.flatMap { id in
+            NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier)
+        }
+        guard !pids.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            for pid in pids {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 0.25)
+                var value: CFTypeRef?
+                _ = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value)
+            }
+        }
+    }
+
+    static func isSystemAuthorizationPromptVisible() -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]] else { return false }
+        for row in windows {
+            let alpha = (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let coordinates = row[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: coordinates) else { continue }
+            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            if AccessPromptPolicy.isPromptWindow(bundleID: bundleID, alpha: alpha, bounds: bounds) {
+                return true
+            }
+        }
+        return false
     }
 }
 

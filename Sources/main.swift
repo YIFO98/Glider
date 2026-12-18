@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private let appName = "Glider"
-private let appVersion = "2.0.0"
+private let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
 
 private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let controller = DragController()
@@ -19,6 +19,7 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private var latest = ""
     private var checkTimer: Timer?
     private var outsideClickMonitor: Any?
+    private var pendingSettingsFallback: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -80,11 +81,23 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         }
         store.onRequestMissingAccess = { [weak self] in
             self?.closePopover()
-            self?.askForAccess()
+            self?.requestAccessInteractively()
+        }
+        store.onRequestAppAccess = { [weak self] item in
+            self?.closePopover()
+            if let target = Target(rawValue: item.id) {
+                self?.requestAccessInteractively(for: [target])
+            } else {
+                self?.requestAccessInteractively()
+            }
         }
         store.onOpenPrivacySettings = { [weak self] in
             self?.closePopover()
             self?.openPrivacySettings()
+        }
+        store.onShowSetupGuide = { [weak self] in
+            self?.closePopover()
+            self?.showSetupGuide()
         }
         store.onRevealInFinder = { [weak self] in
             self?.closePopover()
@@ -261,9 +274,15 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         }
 
         let running = allRows.filter(\.isRunning)
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .sorted {
+                if $0.isAllowed != $1.isAllowed { return !$0.isAllowed }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
         let inactive = allRows.filter { !$0.isRunning }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .sorted {
+                if $0.isAllowed != $1.isAllowed { return !$0.isAllowed }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
 
         let candidates = AppCatalog.availableRunningApps()
         let missingCount = activeTargets.filter { !$0.allowed }.count
@@ -278,6 +297,7 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         store.availableRunningNormal = candidates.filter { !$0.isWebApp }
         store.availableRunningWeb = candidates.filter(\.isWebApp)
         store.missingAuthCount = missingCount
+        store.usesSystemSettingsAddFlow = Target.usesSystemSettingsAddFlow
     }
 
     // MARK: - Actions
@@ -323,8 +343,7 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         updateState()
         if !target.allowed {
             closePopover()
-            NSApp.activate()
-            Target.requestMissingAccess(for: [target])
+            requestAccessInteractively(for: [target])
         }
     }
 
@@ -354,13 +373,41 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         updateState()
         let missing = added.filter { !$0.allowed }
         if !missing.isEmpty {
-            Target.requestMissingAccess(for: missing)
+            requestAccessInteractively(for: missing)
         }
     }
 
-    private func askForAccess() {
-        NSApp.activate()
-        Target.requestMissingAccess()
+    private func requestAccessInteractively(for targets: [Target]? = nil) {
+        pendingSettingsFallback?.cancel()
+        pendingSettingsFallback = nil
+
+        let scope = targets ?? Target.allCases
+        let missing = Target.requestMissingAccess(for: scope, probeRunningTargets: true)
+        guard !missing.isEmpty else {
+            updateState()
+            return
+        }
+
+        // macOS 27.3+ silently drops AXIsProcessTrustedWithOptions prompts once the app
+        // is already enrolled in per-app mode (`why=noDestination`), and also suppresses
+        // prompts after denial/cooldown or for non-running targets. Give macOS a brief
+        // window to present a native dialog; if none appears, jump to System Settings.
+        let missingIDs = missing.map(\.rawValue)
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingSettingsFallback = nil
+            let remainingCount = missingIDs.filter { !Target.isBundleAllowed($0) }.count
+            let promptVisible = Target.isSystemAuthorizationPromptVisible()
+            if AccessPromptPolicy.shouldOpenPrivacySettings(remainingMissingCount: remainingCount,
+                                                            promptVisible: promptVisible) {
+                report.notice("no system accessibility dialog shown (remaining=\(remainingCount)); opening Privacy Settings")
+                self.openPrivacySettings()
+            } else {
+                self.updateState()
+            }
+        }
+        pendingSettingsFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: fallback)
     }
 
     @objc private func openPrivacySettings() {
@@ -368,14 +415,46 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
                      "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
                      "com.apple.settings.PrivacySecurity.extension"] {
             if let url = URL(string: "x-apple.systempreferences:" + path), NSWorkspace.shared.open(url) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
+                        .first?.activate(options: [.activateAllWindows])
+                }
                 report.notice("opened privacy settings")
                 return
             }
         }
         let alert = NSAlert()
         alert.messageText = "请在系统设置中打开「隐私与安全」"
-        alert.informativeText = "在「辅助功能」或「系统与 App 保护覆盖」里为 Glider 增删应用，程序会自动同步。"
+        alert.informativeText = """
+        在「系统与 App 保护覆盖」（旧版 macOS 为「辅助功能」）中按以下 4 步授权：
+        1. 找到 Glider.app，点最右侧的 ⓘ（详细信息）；
+        2. 在弹出窗口左下角点 +，选取要辅助拖动的应用；
+        3. 将新应用右侧下拉权限选为「始终」（不要停留在「先请求许可」，否则不会自动同步）；
+        4. 点右下角「完成」，Glider 会在 2 秒内自动同步生效。
+        """
         alert.runModal()
+    }
+
+    private func showSetupGuide() {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "如何为 Glider 添加并授权应用"
+        alert.informativeText = """
+        在 macOS 单项授权模式下，只需在系统设置里添加一次，Glider 会于 2 秒内自动双向同步：
+
+        1. 打开系统设置 →「隐私与安全」→「系统与 App 保护覆盖」；
+        2. 在列表找到 Glider.app，点最右侧的 ⓘ（详细信息）；
+        3. 弹窗左下角点 +，选取需要辅助拖动的应用（也支持 Chrome 网页应用）；
+        4. 将该应用右侧下拉框改为「始终」（关键：保持「先请求许可」不会自动同步），点右下角「完成」。
+
+        之后想临时停用某个应用，直接在 Glider 面板关掉它的单应用开关即可，无需改动系统设置。
+        """
+        alert.addButton(withTitle: "打开隐私设置")
+        alert.addButton(withTitle: "知道了")
+        if alert.runModal() == .alertFirstButtonReturn {
+            openPrivacySettings()
+        }
     }
 
     @objc private func revealInFinder() {
@@ -387,6 +466,8 @@ private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        pendingSettingsFallback?.cancel()
+        pendingSettingsFallback = nil
         removeOutsideClickMonitor()
         checkTimer?.invalidate()
         controller.stop()
