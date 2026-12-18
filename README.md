@@ -31,7 +31,7 @@
 
 ## 安装与使用
 
-1. 前往 [Releases](https://github.com/YIFO98/Glider/releases/latest) 下载 `Glider-2.0.0.zip`，解压后将 `Glider.app` 拖入 `/Applications`。
+1. 前往 [Releases](https://github.com/YIFO98/Glider/releases/latest) 下载 `Glider-2.0.1.zip`，解压后将 `Glider.app` 拖入 `/Applications`。
 2. 由于开源 Release 包采用 ad-hoc 签名（未经 Apple 公证），首次打开若提示「无法验证开发者 / 已损坏」，可在终端执行一次移除隔离属性：
 
    ```bash

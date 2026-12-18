@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private let appName = "Glider"
-private let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
+private let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.1"
 
 private final class GliderApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let controller = DragController()

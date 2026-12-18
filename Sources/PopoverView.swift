@@ -11,7 +11,7 @@ struct AppRowItem: Identifiable, Equatable {
 }
 
 final class GliderStore: ObservableObject {
-    @Published var version: String = "2.0.0"
+    @Published var version: String = "2.0.1"
     @Published var globalPaused: Bool = false
     @Published var globalAccessWarning: Bool = false
     @Published var statusHeadline: String = "正在同步…"
